@@ -328,6 +328,42 @@ func TestRender_Structural(t *testing.T) {
 			},
 			wantContains: []string{`| weird | ➕ Added | git+https://example.com/p.git?a=1\|b=2 |`},
 		},
+		{
+			// The table sits inside a <details> element, where a Forge honours
+			// raw HTML, so a version specifier must not be read as a tag.
+			name: "angle brackets in a pip specifier stay text",
+			in: dependencydiff.Report{
+				Sections: []dependencydiff.Section{
+					{
+						Ecosystem: lockfile.Pip,
+						Combined: []dependencydiff.Change{{
+							Name:        "requests",
+							Type:        dependencydiff.Updated,
+							FromVersion: ">=2.0,<v3",
+							ToVersion:   ">=2.31,<v4",
+						}},
+					},
+				},
+			},
+			wantContains:    []string{`| requests | 🔄 Changed | &gt;=2.0,&lt;v3 → &gt;=2.31,&lt;v4 |`},
+			wantNotContains: []string{"<v3", "<v4"},
+		},
+		{
+			name: "angle brackets in an environment marker stay text",
+			in: dependencydiff.Report{
+				Sections: []dependencydiff.Section{
+					{
+						Ecosystem: lockfile.Pip,
+						Combined: []dependencydiff.Change{{
+							Name:      `typing-extensions ; python_version < "3.8"`,
+							Type:      dependencydiff.Added,
+							ToVersion: "4.0.0",
+						}},
+					},
+				},
+			},
+			wantContains: []string{`| typing-extensions ; python_version &lt; "3.8" | ➕ Added | 4.0.0 |`},
+		},
 	}
 
 	for _, tt := range tests {

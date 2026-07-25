@@ -12,6 +12,8 @@ Configuration is resolved from CLI flags first, then from the matching environme
 | `--token`              | Forge API token                   | `DEPENDENCY_DIFF_NOTES_TOKEN`              | `GITHUB_TOKEN`                 | none (required in Change Request context) |
 | `--composer-lock-path` | Path to `composer.lock`           | `DEPENDENCY_DIFF_NOTES_COMPOSER_LOCK_PATH` | `DEPENDENCY_DIFF_NOTES_COMPOSER_LOCK_PATH` | `composer.lock` |
 | `--npm-lock-path`      | Path to `package-lock.json`       | `DEPENDENCY_DIFF_NOTES_NPM_LOCK_PATH`      | `DEPENDENCY_DIFF_NOTES_NPM_LOCK_PATH` | `package-lock.json` |
+| `--pip-requirements-path` | Path to `requirements.txt`     | `DEPENDENCY_DIFF_NOTES_PIP_REQUIREMENTS_PATH` | `DEPENDENCY_DIFF_NOTES_PIP_REQUIREMENTS_PATH` | `requirements.txt` |
+| `--pip-dev-requirements-path` | Path to a second requirements file holding development dependencies | `DEPENDENCY_DIFF_NOTES_PIP_DEV_REQUIREMENTS_PATH` | `DEPENDENCY_DIFF_NOTES_PIP_DEV_REQUIREMENTS_PATH` | none - pip reports one undifferentiated group |
 | `--pnpm-lock-path`     | Path to `pnpm-lock.yaml`          | `DEPENDENCY_DIFF_NOTES_PNPM_LOCK_PATH`     | `DEPENDENCY_DIFF_NOTES_PNPM_LOCK_PATH` | `pnpm-lock.yaml` |
 | `--yarn-lock-path`     | Path to `yarn.lock`               | `DEPENDENCY_DIFF_NOTES_YARN_LOCK_PATH`     | `DEPENDENCY_DIFF_NOTES_YARN_LOCK_PATH` | `yarn.lock` |
 | `--ecosystems`         | Comma-separated Ecosystems to consider, e.g. `composer,pnpm` | `DEPENDENCY_DIFF_NOTES_ECOSYSTEMS` | `DEPENDENCY_DIFF_NOTES_ECOSYSTEMS` | all present |
@@ -21,13 +23,14 @@ Configuration is resolved from CLI flags first, then from the matching environme
 
 `--server-url` (GitLab only), `--project-id`, `--target-branch`, and `--token` are only required once the bot detects it's running in a Change Request context (i.e. `--request-iid` resolves to a non-empty value, from the flag, `CI_MERGE_REQUEST_IID`, or `GITHUB_REF`).
 For a [local comparison](local-comparison.md) (no Change Request context) only `--target-branch` is needed; `--source` is optional, and no Forge, token, or project ID applies.
-`--composer-lock-path`, `--npm-lock-path`, `--pnpm-lock-path`, `--yarn-lock-path`, and `--repo-dir` always have safe defaults and can be left unset in most setups — each Ecosystem's Lockfile is read at its default path and simply contributes no changes if the file doesn't exist, so a project using only one Ecosystem doesn't need to configure anything about the others.
+`--composer-lock-path`, `--npm-lock-path`, `--pip-requirements-path`, `--pnpm-lock-path`, `--yarn-lock-path`, and `--repo-dir` always have safe defaults and can be left unset in most setups — each Ecosystem's Dependency File is read at its default path and simply contributes no changes if the file doesn't exist, so a project using only one Ecosystem doesn't need to configure anything about the others.
+`--pip-dev-requirements-path` is the exception with no default, because `requirements.txt` records no production/development distinction and there is no standard name for the file that would: see [Ecosystem notes](ecosystems.md#pip-support).
 
 `--report-destination` and `--report-fold` control how the report is published and presented; see [Report options](report-options.md).
 
 ## Restricting the Ecosystems considered
 
-`--ecosystems` is an allowlist restricting the Ecosystems the bot considers for the run (tokens `composer`, `npm`, `pnpm`, `yarn`, case-insensitive; unknown tokens fail fast).
+`--ecosystems` is an allowlist restricting the Ecosystems the bot considers for the run (tokens `composer`, `npm`, `pip`, `pnpm`, `yarn`, case-insensitive; unknown tokens fail fast).
 Left unset, every Ecosystem is considered — the historical behavior.
 Its main use is resolving a JavaScript Lockfile conflict: on a project that carries both `package-lock.json` and `pnpm-lock.yaml`, set `--ecosystems=composer,pnpm` (or just `pnpm`) to tell the bot which JavaScript package manager is real, and the stray Lockfile is ignored for the whole run.
 The restriction is permanent, not consulted only on conflict, so an excluded Ecosystem is dropped at every ref (see [`docs/adr/0005-ecosystem-allowlist.md`](adr/0005-ecosystem-allowlist.md)).

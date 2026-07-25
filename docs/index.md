@@ -14,7 +14,7 @@ For a quick overview and installation, start from the [README](../README.md).
 
 - [Configuration reference](configuration.md) — every flag and environment variable, plus restricting the Ecosystems considered.
 - [Report options](report-options.md) — how much of the report starts collapsed (`--report-fold`) and where it is published (`--report-destination`).
-- [Ecosystem notes](ecosystems.md) — pnpm lockfileVersion and Yarn format specifics.
+- [Ecosystem notes](ecosystems.md) — pnpm lockfileVersion, Yarn format specifics, and how pip reports declared constraints.
 
 ## Reference & Internals
 

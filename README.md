@@ -5,7 +5,7 @@ A bot that comments on a Change Request with updated dependencies.
 
 It inspects a project's dependency state, determines what changed, and posts a single comment on the corresponding GitLab merge request or GitHub pull request reporting them.
 
-**Supported ecosystems:** Composer (PHP), reading from `composer.lock`; npm (JavaScript), reading from `package-lock.json`; pnpm (JavaScript), reading from `pnpm-lock.yaml`; and Yarn (JavaScript), reading from `yarn.lock`.
+**Supported ecosystems:** Composer (PHP), reading from `composer.lock`; npm (JavaScript), reading from `package-lock.json`; pnpm (JavaScript), reading from `pnpm-lock.yaml`; Yarn (JavaScript), reading from `yarn.lock`; and pip (Python), reading from `requirements.txt`.
 A project using more than one at once (e.g. a Composer backend and an npm frontend) gets a single comment with one section per ecosystem — see [Ecosystem notes](docs/ecosystems.md).
 
 ## Installation

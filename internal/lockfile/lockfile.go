@@ -1,7 +1,12 @@
 // Package lockfile defines the Ecosystem-agnostic domain model that a
-// format-specific parser (composerlock, npmlock, ...) produces and that
-// dependencydiff consumes, so the diff logic never needs to know which
-// Lockfile format (see CONTEXT.md) a Lock was read from.
+// format-specific parser (composerlock, npmlock, pipreq, ...) produces and
+// that dependencydiff consumes, so the diff logic never needs to know which
+// Dependency File format (see CONTEXT.md) a Lock was read from.
+//
+// The package predates the Requirements File (see CONTEXT.md), so its name
+// says Lockfile where the domain now says Dependency File. Renaming it would
+// not buy enough to be worth the churn: the type it defines, Lock, is the same
+// shape either way.
 package lockfile
 
 import (
@@ -16,6 +21,7 @@ type Ecosystem int
 const (
 	Composer Ecosystem = iota
 	NPM
+	Pip
 	Pnpm
 	Yarn
 )
@@ -23,7 +29,10 @@ const (
 // knownEcosystems lists every Ecosystem the bot can actually read, in a
 // stable order. It backs both token validation (ParseEcosystem) and the error
 // message listing the accepted tokens.
-var knownEcosystems = []Ecosystem{Composer, NPM, Pnpm, Yarn}
+//
+// The order is alphabetical, which is also the order Ecosystem sections appear
+// in a Dependency Report.
+var knownEcosystems = []Ecosystem{Composer, NPM, Pip, Pnpm, Yarn}
 
 // String returns the human-readable Ecosystem name, used as the section
 // heading in the Bot Comment and as the canonical command-line token (matched
@@ -32,6 +41,8 @@ func (e Ecosystem) String() string {
 	switch e {
 	case NPM:
 		return "npm"
+	case Pip:
+		return "pip"
 	case Pnpm:
 		return "pnpm"
 	case Yarn:
@@ -39,6 +50,33 @@ func (e Ecosystem) String() string {
 	default:
 		return "Composer"
 	}
+}
+
+// VersionScheme identifies the ordering rules an Ecosystem's version labels
+// follow (see CONTEXT.md: Version Scheme), so the diff can pick a comparator
+// that matches the specification the labels were actually written against
+// rather than trying each in turn.
+type VersionScheme int
+
+const (
+	// SchemeSemVer is Semantic Versioning, the scheme of every Ecosystem
+	// whose Dependency File is a Lockfile.
+	SchemeSemVer VersionScheme = iota
+	// SchemePEP440 is PEP 440, the scheme of Python's Ecosystems.
+	SchemePEP440
+)
+
+// VersionScheme returns the Version Scheme e's version labels follow. Naming
+// it on the Ecosystem, rather than switching on the Ecosystem where a
+// comparison happens, is what makes a future Python Ecosystem (poetry, uv,
+// pdm) declare PEP 440 by construction instead of by remembering to extend a
+// switch elsewhere.
+func (e Ecosystem) VersionScheme() VersionScheme {
+	if e == Pip {
+		return SchemePEP440
+	}
+
+	return SchemeSemVer
 }
 
 // ParseEcosystem resolves a case-insensitive token (e.g. "composer", "PNPM")
@@ -89,12 +127,13 @@ type Package struct {
 	Name      string
 	Version   string
 	Reference string // resolved commit/identifier behind Version, when it can differ independently of Version (see CONTEXT.md: Reference Change); empty when not applicable
-	SourceURL string // best-effort browsable link to the package's repository; empty when not available
+	SourceURL string // best-effort browsable canonical page for the package - its repository where the Dependency File names one, otherwise the registry's project page; empty when neither is available
 }
 
-// Lock is the parsed content of one Ecosystem's Lockfile.
+// Lock is the parsed content of one Ecosystem's Dependency File (see
+// CONTEXT.md): a Lockfile for most Ecosystems, a Requirements File for pip.
 type Lock struct {
-	// Combined is true when the Lockfile doesn't distinguish production
+	// Combined is true when the Dependency File doesn't distinguish production
 	// from development dependencies at all (see CONTEXT.md: Production
 	// dependencies / Development dependencies) — e.g. pnpm lockfileVersion
 	// 9.0, which dropped the per-package "dev" flag lockfileVersion 5.x and

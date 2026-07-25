@@ -474,6 +474,90 @@ func TestDiff_Direction(t *testing.T) {
 	}
 }
 
+// TestDiff_DirectionUsesTheEcosystemsVersionScheme checks that a direction is
+// decided under the specification the labels were actually written against
+// (see CONTEXT.md: Version Scheme), not under whichever comparator happens to
+// accept them. Every case here is a version pair PEP 440 orders and Semantic
+// Versioning cannot, so a pip section reporting DirectionUnknown would mean the
+// dispatch is not reaching pep440.
+func TestDiff_DirectionUsesTheEcosystemsVersionScheme(t *testing.T) {
+	tests := []struct {
+		name        string
+		fromVersion string
+		toVersion   string
+		want        Direction
+	}{
+		{
+			name:        "four release segments",
+			fromVersion: "1.0.0.1",
+			toVersion:   "1.0.0.2",
+			want:        Upgrade,
+		},
+		{
+			name:        "python style pre-release precedes its release",
+			fromVersion: "1.0.0rc1",
+			toVersion:   "1.0.0",
+			want:        Upgrade,
+		},
+		{
+			name:        "a post-release follows its release",
+			fromVersion: "1.0",
+			toVersion:   "1.0.post1",
+			want:        Upgrade,
+		},
+		{
+			name:        "an epoch outranks the release segment",
+			fromVersion: "2.0",
+			toVersion:   "1!1.0",
+			want:        Upgrade,
+		},
+		{
+			name:        "a range names no version to order",
+			fromVersion: ">=2.0,<3",
+			toVersion:   ">=2.31,<4",
+			want:        DirectionUnknown,
+		},
+		{
+			name:        "loosening an exact pin to a range has no direction",
+			fromVersion: "2.31.0",
+			toVersion:   ">=2.31.0",
+			want:        DirectionUnknown,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := lockfile.Lock{
+				Combined: true,
+				Packages: []lockfile.Package{{Name: "requests", Version: tt.fromVersion}},
+			}
+			head := lockfile.Lock{
+				Combined: true,
+				Packages: []lockfile.Package{{Name: "requests", Version: tt.toVersion}},
+			}
+
+			got := Diff(lockfile.Pip, base, head)
+
+			if len(got.Combined) != 1 {
+				t.Fatalf("Diff() produced %d changes, want exactly 1", len(got.Combined))
+			}
+
+			if got.Combined[0].Direction != tt.want {
+				t.Errorf("Diff() direction for %q -> %q = %v, want %v", tt.fromVersion, tt.toVersion, got.Combined[0].Direction, tt.want)
+			}
+
+			// The same pair under a SemVer Ecosystem must not borrow pip's
+			// comparator: the scheme belongs to the Ecosystem, not to the label.
+			if tt.want != DirectionUnknown {
+				semverSection := Diff(lockfile.Composer, base, head)
+				if semverSection.Combined[0].Direction != DirectionUnknown {
+					t.Errorf("Diff(Composer) direction for %q -> %q = %v, want DirectionUnknown", tt.fromVersion, tt.toVersion, semverSection.Combined[0].Direction)
+				}
+			}
+		})
+	}
+}
+
 // TestDiff_DirectionOnlyOnUpdates guards the invariant documented on Change:
 // additions and removals never carry a direction, since there is no pair of
 // versions to order.

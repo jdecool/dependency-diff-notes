@@ -94,16 +94,30 @@ func parseReportFold(raw string) (report.Fold, error) {
 type Config struct {
 	Forge Forge
 
-	GitLabServerURL        string // GitLab only; empty on GitHub (api.github.com is hardcoded)
-	ProjectID              string // GitLab project ID, or GitHub "owner/repo"
-	ChangeRequestIID       string // Merge Request IID (GitLab) or Pull Request number (GitHub)
-	TargetBranch           string
-	Source                 string // Local Comparison only (see CONTEXT.md): the new side to compare against TargetBranch — empty means the on-disk working tree, otherwise a git ref (e.g. "HEAD"). Ignored in a Change Request context.
-	Token                  string
-	ComposerLockPath       string // path to composer.lock (Composer Ecosystem, see CONTEXT.md)
-	NPMLockPath            string // path to package-lock.json (npm Ecosystem, see CONTEXT.md)
-	PnpmLockPath           string // path to pnpm-lock.yaml (pnpm Ecosystem, see CONTEXT.md)
-	YarnLockPath           string // path to yarn.lock (Yarn Ecosystem, see CONTEXT.md)
+	GitLabServerURL  string // GitLab only; empty on GitHub (api.github.com is hardcoded)
+	ProjectID        string // GitLab project ID, or GitHub "owner/repo"
+	ChangeRequestIID string // Merge Request IID (GitLab) or Pull Request number (GitHub)
+	TargetBranch     string
+	Source           string // Local Comparison only (see CONTEXT.md): the new side to compare against TargetBranch — empty means the on-disk working tree, otherwise a git ref (e.g. "HEAD"). Ignored in a Change Request context.
+	Token            string
+	ComposerLockPath string // path to composer.lock (Composer Ecosystem, see CONTEXT.md)
+	NPMLockPath      string // path to package-lock.json (npm Ecosystem, see CONTEXT.md)
+	PnpmLockPath     string // path to pnpm-lock.yaml (pnpm Ecosystem, see CONTEXT.md)
+	YarnLockPath     string // path to yarn.lock (Yarn Ecosystem, see CONTEXT.md)
+
+	// PipRequirementsPath is the path to the pip Ecosystem's Requirements
+	// File (see CONTEXT.md), defaulting to requirements.txt.
+	PipRequirementsPath string
+
+	// PipDevRequirementsPath is the path to a second Requirements File
+	// holding the pip Ecosystem's development dependencies. It has no
+	// default: a requirements file records no production/development
+	// distinction of its own, so unless the operator names the second file
+	// there is nothing to say the first one holds production dependencies,
+	// and the pip section reports a single undifferentiated Dependencies
+	// group instead (see CONTEXT.md: Requirements File).
+	PipDevRequirementsPath string
+
 	RepoDir                string
 	InChangeRequestContext bool // true iff ChangeRequestIID resolved to a non-empty value
 
@@ -135,11 +149,12 @@ func (c Config) ConsidersEcosystem(e lockfile.Ecosystem) bool {
 }
 
 const (
-	defaultComposerLockPath = "composer.lock"
-	defaultNPMLockPath      = "package-lock.json"
-	defaultPnpmLockPath     = "pnpm-lock.yaml"
-	defaultYarnLockPath     = "yarn.lock"
-	defaultRepoDir          = "."
+	defaultComposerLockPath    = "composer.lock"
+	defaultNPMLockPath         = "package-lock.json"
+	defaultPipRequirementsPath = "requirements.txt"
+	defaultPnpmLockPath        = "pnpm-lock.yaml"
+	defaultYarnLockPath        = "yarn.lock"
+	defaultRepoDir             = "."
 )
 
 // githubRefPullPattern matches the ref format GitHub Actions sets for
@@ -183,6 +198,8 @@ func Load(args []string) (Config, error) {
 	token := fs.String("token", "", "Forge API token (default: $DEPENDENCY_DIFF_NOTES_TOKEN or $GITHUB_TOKEN)")
 	composerLockPath := fs.String("composer-lock-path", "", "Path to composer.lock (default: $DEPENDENCY_DIFF_NOTES_COMPOSER_LOCK_PATH, or \"composer.lock\")")
 	npmLockPath := fs.String("npm-lock-path", "", "Path to package-lock.json (default: $DEPENDENCY_DIFF_NOTES_NPM_LOCK_PATH, or \"package-lock.json\")")
+	pipRequirementsPath := fs.String("pip-requirements-path", "", "Path to requirements.txt (default: $DEPENDENCY_DIFF_NOTES_PIP_REQUIREMENTS_PATH, or \"requirements.txt\")")
+	pipDevRequirementsPath := fs.String("pip-dev-requirements-path", "", "Path to a second requirements file holding development dependencies (default: $DEPENDENCY_DIFF_NOTES_PIP_DEV_REQUIREMENTS_PATH, or none, in which case pip reports one undifferentiated group)")
 	pnpmLockPath := fs.String("pnpm-lock-path", "", "Path to pnpm-lock.yaml (default: $DEPENDENCY_DIFF_NOTES_PNPM_LOCK_PATH, or \"pnpm-lock.yaml\")")
 	yarnLockPath := fs.String("yarn-lock-path", "", "Path to yarn.lock (default: $DEPENDENCY_DIFF_NOTES_YARN_LOCK_PATH, or \"yarn.lock\")")
 	repoDir := fs.String("repo-dir", "", "Path to the repository checkout (default: \".\")")
@@ -212,13 +229,17 @@ func Load(args []string) (Config, error) {
 	}
 
 	cfg := Config{
-		Forge:                forge,
-		ReportDestination:    destination,
-		ReportFold:           fold,
-		ComposerLockPath:     resolve(*composerLockPath, "DEPENDENCY_DIFF_NOTES_COMPOSER_LOCK_PATH", defaultComposerLockPath),
-		NPMLockPath:          resolve(*npmLockPath, "DEPENDENCY_DIFF_NOTES_NPM_LOCK_PATH", defaultNPMLockPath),
-		PnpmLockPath:         resolve(*pnpmLockPath, "DEPENDENCY_DIFF_NOTES_PNPM_LOCK_PATH", defaultPnpmLockPath),
-		YarnLockPath:         resolve(*yarnLockPath, "DEPENDENCY_DIFF_NOTES_YARN_LOCK_PATH", defaultYarnLockPath),
+		Forge:             forge,
+		ReportDestination: destination,
+		ReportFold:        fold,
+		ComposerLockPath:  resolve(*composerLockPath, "DEPENDENCY_DIFF_NOTES_COMPOSER_LOCK_PATH", defaultComposerLockPath),
+		NPMLockPath:       resolve(*npmLockPath, "DEPENDENCY_DIFF_NOTES_NPM_LOCK_PATH", defaultNPMLockPath),
+		PnpmLockPath:      resolve(*pnpmLockPath, "DEPENDENCY_DIFF_NOTES_PNPM_LOCK_PATH", defaultPnpmLockPath),
+		YarnLockPath:      resolve(*yarnLockPath, "DEPENDENCY_DIFF_NOTES_YARN_LOCK_PATH", defaultYarnLockPath),
+
+		PipRequirementsPath:    resolve(*pipRequirementsPath, "DEPENDENCY_DIFF_NOTES_PIP_REQUIREMENTS_PATH", defaultPipRequirementsPath),
+		PipDevRequirementsPath: resolve(*pipDevRequirementsPath, "DEPENDENCY_DIFF_NOTES_PIP_DEV_REQUIREMENTS_PATH", ""),
+
 		RepoDir:              resolveNoEnv(*repoDir, defaultRepoDir),
 		Source:               resolveNoEnv(*source, ""),
 		ConsideredEcosystems: considered,

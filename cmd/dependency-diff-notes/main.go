@@ -18,6 +18,7 @@ import (
 	"github.com/jdecool/dependency-diff-notes/internal/gitref"
 	"github.com/jdecool/dependency-diff-notes/internal/lockfile"
 	"github.com/jdecool/dependency-diff-notes/internal/npmlock"
+	"github.com/jdecool/dependency-diff-notes/internal/pipreq"
 	"github.com/jdecool/dependency-diff-notes/internal/pnpmlock"
 	"github.com/jdecool/dependency-diff-notes/internal/report"
 	"github.com/jdecool/dependency-diff-notes/internal/yarnlock"
@@ -92,7 +93,7 @@ func run(args []string, out io.Writer) error {
 }
 
 // ecosystemSpec pairs one Ecosystem with how to locate and parse its
-// Lockfile for this run.
+// Dependency File for this run.
 type ecosystemSpec struct {
 	ecosystem lockfile.Ecosystem
 	lockPath  string
@@ -103,6 +104,13 @@ type ecosystemSpec struct {
 	// present at the same ref is a conflict, not a legitimate
 	// multi-Ecosystem Change Request the way Composer + npm is.
 	jsFamily bool
+	// devPath is a second Dependency File holding this Ecosystem's
+	// development dependencies, for the one Ecosystem whose file records no
+	// production/development distinction of its own: pip splits the two
+	// across two requirements files or not at all (see CONTEXT.md:
+	// Requirements File). Empty everywhere else, and empty for pip too
+	// unless the operator names the file.
+	devPath string
 }
 
 // ecosystemSpecs returns the spec for every Ecosystem the bot knows how to
@@ -113,10 +121,11 @@ type ecosystemSpec struct {
 // the allowlist keeps at most one JavaScript Ecosystem.
 func ecosystemSpecs(cfg config.Config) []ecosystemSpec {
 	all := []ecosystemSpec{
-		{lockfile.Composer, cfg.ComposerLockPath, composerlock.Parse, false},
-		{lockfile.NPM, cfg.NPMLockPath, npmlock.Parse, true},
-		{lockfile.Pnpm, cfg.PnpmLockPath, pnpmlock.Parse, true},
-		{lockfile.Yarn, cfg.YarnLockPath, yarnlock.Parse, true},
+		{ecosystem: lockfile.Composer, lockPath: cfg.ComposerLockPath, parse: composerlock.Parse},
+		{ecosystem: lockfile.NPM, lockPath: cfg.NPMLockPath, parse: npmlock.Parse, jsFamily: true},
+		{ecosystem: lockfile.Pip, lockPath: cfg.PipRequirementsPath, parse: pipreq.Parse, devPath: cfg.PipDevRequirementsPath},
+		{ecosystem: lockfile.Pnpm, lockPath: cfg.PnpmLockPath, parse: pnpmlock.Parse, jsFamily: true},
+		{ecosystem: lockfile.Yarn, lockPath: cfg.YarnLockPath, parse: yarnlock.Parse, jsFamily: true},
 	}
 
 	var specs []ecosystemSpec
@@ -231,12 +240,12 @@ func computeDiff(cfg config.Config) (dependencydiff.Report, error) {
 	var report dependencydiff.Report
 
 	for _, spec := range specs {
-		baseLock, err := lockAt(base.read, spec.lockPath, spec.parse)
+		baseLock, err := lockFor(base.read, spec)
 		if err != nil {
 			return dependencydiff.Report{}, fmt.Errorf("%s: %w", base.label, err)
 		}
 
-		headLock, err := lockAt(head.read, spec.lockPath, spec.parse)
+		headLock, err := lockFor(head.read, spec)
 		if err != nil {
 			return dependencydiff.Report{}, fmt.Errorf("%s: %w", head.label, err)
 		}
@@ -282,7 +291,33 @@ func checkJSFamilyConflict(ep endpoint, specs []ecosystemSpec) error {
 	return nil
 }
 
-// lockAt reads and parses a Lockfile using read (one endpoint's fileReader)
+// lockFor reads spec's Ecosystem at one endpoint, reading the second
+// Dependency File as well when the spec has one.
+//
+// Composing the two files is done here rather than in the parser because a
+// requirements file cannot tell which of the two roles it is being read for -
+// the distinction is the operator's declaration, not something in the file. A
+// spec with no devPath yields the parser's own result unchanged, which for pip
+// is the single undifferentiated group.
+func lockFor(read fileReader, spec ecosystemSpec) (lockfile.Lock, error) {
+	production, err := lockAt(read, spec.lockPath, spec.parse)
+	if err != nil {
+		return lockfile.Lock{}, err
+	}
+
+	if spec.devPath == "" {
+		return production, nil
+	}
+
+	development, err := lockAt(read, spec.devPath, spec.parse)
+	if err != nil {
+		return lockfile.Lock{}, err
+	}
+
+	return pipreq.Compose(production, development), nil
+}
+
+// lockAt reads and parses a Dependency File using read (one endpoint's fileReader)
 // and parse. A missing file is treated as an empty Lock rather than an error:
 // a Lockfile legitimately may not exist yet on one side (e.g. a project just
 // adopting an Ecosystem, or one dropping it entirely). Any other read error,

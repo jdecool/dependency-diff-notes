@@ -524,6 +524,103 @@ func TestRunReportsYarnCombinedSection(t *testing.T) {
 	}
 }
 
+// TestRunReportsPipCombinedSectionByDefault checks the default shape of a pip
+// section: with no second requirements file declared, nothing says the one file
+// holds production rather than development dependencies, so the section reports
+// a single undifferentiated group (see CONTEXT.md: Requirements File).
+func TestRunReportsPipCombinedSectionByDefault(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	baseFiles := map[string]string{"requirements.txt": "Django==4.2.10\nrequests>=2.0,<3\n"}
+	headFiles := map[string]string{"requirements.txt": "Django==4.2.11\nrequests>=2.31,<3\n"}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	if err := run(runArgs(repoDir, server.URL, "123", "45"), io.Discard); err != nil {
+		t.Fatalf("run() unexpected error: %v", err)
+	}
+
+	if !server.createCalled {
+		t.Fatal("expected CreateNote to be called")
+	}
+	if !strings.Contains(server.createBody, "### pip") {
+		t.Errorf("create note body = %q, want it to contain a pip section", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "<summary>Dependencies (2)</summary>") {
+		t.Errorf("create note body = %q, want a single undifferentiated Dependencies group", server.createBody)
+	}
+	if strings.Contains(server.createBody, "Production dependencies") {
+		t.Errorf("create note body = %q, want no Production group without a declared dev requirements file", server.createBody)
+	}
+
+	// An exact pin is orderable under PEP 440, so it carries a direction; a
+	// range names no version, so it is reported as an undifferentiated change.
+	if !strings.Contains(server.createBody, "4.2.10 → 4.2.11") {
+		t.Errorf("create note body = %q, want the django pin reported as a version move", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "&gt;=2.0,&lt;3 → &gt;=2.31,&lt;3") {
+		t.Errorf("create note body = %q, want the requests range reported verbatim", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "https://pypi.org/project/django/") {
+		t.Errorf("create note body = %q, want the package name linked to its PyPI project page", server.createBody)
+	}
+}
+
+// TestRunReportsPipSplitWhenDevRequirementsDeclared checks the other shape:
+// naming the second file is what supplies the Production/Development split,
+// since a requirements file records no such distinction of its own.
+func TestRunReportsPipSplitWhenDevRequirementsDeclared(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	baseFiles := map[string]string{
+		"requirements.txt":     "Django==4.2.10\n",
+		"requirements-dev.txt": "-r requirements.txt\npytest==7.4.0\n",
+	}
+	headFiles := map[string]string{
+		"requirements.txt":     "Django==4.2.11\n",
+		"requirements-dev.txt": "-r requirements.txt\npytest==8.0.0\n",
+	}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	args := append(runArgs(repoDir, server.URL, "123", "45"),
+		"--pip-dev-requirements-path", "requirements-dev.txt")
+
+	if err := run(args, io.Discard); err != nil {
+		t.Fatalf("run() unexpected error: %v", err)
+	}
+
+	if !server.createCalled {
+		t.Fatal("expected CreateNote to be called")
+	}
+	if !strings.Contains(server.createBody, "<summary>Production dependencies (1)</summary>") {
+		t.Errorf("create note body = %q, want django alone in the Production group", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "<summary>Development dependencies (1)</summary>") {
+		t.Errorf("create note body = %q, want pytest alone in the Development group", server.createBody)
+	}
+	if strings.Contains(server.createBody, "Dependencies (") {
+		t.Errorf("create note body = %q, want no undifferentiated group once the dev file is declared", server.createBody)
+	}
+
+	// The dev file opens with "-r requirements.txt", which is not followed:
+	// django must therefore appear once, under Production, rather than being
+	// repeated in the Development group as well.
+	if got := strings.Count(server.createBody, "[django]"); got != 1 {
+		t.Errorf("create note body has %d django rows, want exactly 1: -r includes are not followed", got)
+	}
+}
+
 func TestRunFailsOnConflictingJSLockfiles(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")

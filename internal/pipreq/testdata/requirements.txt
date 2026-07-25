@@ -1,0 +1,24 @@
+# Production requirements, compiled with pip-compile.
+--index-url https://pypi.org/simple
+--extra-index-url https://internal.example.com/simple
+
+-r constraints/shared.txt
+-c constraints/pins.txt
+
+Django==4.2.11
+requests[security,socks]==2.31.0
+zope.interface==5.4.0
+typing_extensions>=4.0,<5
+celery ~= 5.3.0
+pywin32==306 ; sys_platform == "win32"
+typing-extensions==4.0.0 ; python_version < "3.8"
+urllib3
+certifi==2023.7.22 \
+    --hash=sha256:539cc1d13202e33ca466e88b2807e29f4c13049d6d87031a3c110744495cb082
+
+mypkg @ git+https://github.com/acme/mypkg.git@1f2e3d4
+git+https://github.com/acme/other.git@main#egg=other-pkg
+-e git+ssh://git@github.com/acme/editable.git@v1.2.0#egg=editable_pkg
+https://example.com/downloads/nameless-1.0.tar.gz
+-e .
+./libs/local-thing
