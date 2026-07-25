@@ -621,6 +621,195 @@ func TestRunReportsPipSplitWhenDevRequirementsDeclared(t *testing.T) {
 	}
 }
 
+// TestRunReportsPipPyprojectSection checks that pyproject.toml is
+// auto-detected when requirements.txt is absent, and that it supplies its
+// own Production/Development split from [project.dependencies] and
+// [dependency-groups] without needing --pip-dev-requirements-path.
+func TestRunReportsPipPyprojectSection(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	pyproject := func(djangoVersion, pytestVersion string) string {
+		return "[project]\n" +
+			`dependencies = ["Django==` + djangoVersion + `"]` + "\n\n" +
+			"[dependency-groups]\n" +
+			`dev = ["pytest==` + pytestVersion + `"]` + "\n"
+	}
+
+	baseFiles := map[string]string{"pyproject.toml": pyproject("4.2.10", "7.4.0")}
+	headFiles := map[string]string{"pyproject.toml": pyproject("4.2.11", "8.0.0")}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	if err := run(runArgs(repoDir, server.URL, "123", "45"), io.Discard); err != nil {
+		t.Fatalf("run() unexpected error: %v", err)
+	}
+
+	if !server.createCalled {
+		t.Fatal("expected CreateNote to be called")
+	}
+	if !strings.Contains(server.createBody, "### pip") {
+		t.Errorf("create note body = %q, want it to contain a pip section", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "<summary>Production dependencies (1)</summary>") {
+		t.Errorf("create note body = %q, want django alone in the Production group", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "<summary>Development dependencies (1)</summary>") {
+		t.Errorf("create note body = %q, want pytest alone in the Development group, from [dependency-groups]", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "4.2.10 → 4.2.11") {
+		t.Errorf("create note body = %q, want the django pin reported as a version move", server.createBody)
+	}
+}
+
+// TestRunFailsOnConflictingPipRequirementsFormats checks the pip-internal
+// counterpart to the JS Lockfile conflict: requirements.txt and
+// pyproject.toml coexisting at the same ref is refused rather than guessed
+// at (see CONTEXT.md: Requirements Format).
+func TestRunFailsOnConflictingPipRequirementsFormats(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	baseFiles := map[string]string{"README.md": "base"}
+	headFiles := map[string]string{
+		"README.md":        "base",
+		"requirements.txt": "Django==4.2.11\n",
+		"pyproject.toml":   "[project]\ndependencies = [\"requests==2.31.0\"]\n",
+	}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	err := run(runArgs(repoDir, server.URL, "123", "45"), io.Discard)
+	if err == nil {
+		t.Fatal("run() error = nil, want a conflict error")
+	}
+	if !strings.Contains(err.Error(), "requirements.txt") || !strings.Contains(err.Error(), "pyproject.toml") {
+		t.Errorf("run() error = %q, want it to mention both conflicting Requirements Formats", err.Error())
+	}
+	if server.createCalled || server.updateCalled {
+		t.Error("expected no Bot Comment to be created or updated when the run fails on a conflict")
+	}
+}
+
+// TestRunPipRequirementsFormatFlagResolvesConflict checks that
+// --pip-requirements-format defuses the conflict TestRunFailsOnConflictingPipRequirementsFormats
+// hits, by naming which of the two files is authoritative — the format not
+// named is never even read, so it cannot conflict.
+func TestRunPipRequirementsFormatFlagResolvesConflict(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	baseFiles := map[string]string{
+		"requirements.txt": "Django==4.2.10\n",
+		"pyproject.toml":   "[project]\ndependencies = [\"requests==2.30.0\"]\n",
+	}
+	headFiles := map[string]string{
+		"requirements.txt": "Django==4.2.11\n",
+		"pyproject.toml":   "[project]\ndependencies = [\"requests==2.31.0\"]\n",
+	}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	args := append(runArgs(repoDir, server.URL, "123", "45"), "--pip-requirements-format", "requirements")
+	if err := run(args, io.Discard); err != nil {
+		t.Fatalf("run() unexpected error: %v", err)
+	}
+
+	if !server.createCalled {
+		t.Fatal("expected CreateNote to be called")
+	}
+	if !strings.Contains(server.createBody, "4.2.10 → 4.2.11") {
+		t.Errorf("create note body = %q, want the requirements.txt django change reported", server.createBody)
+	}
+	if strings.Contains(server.createBody, "requests") {
+		t.Errorf("create note body = %q, want pyproject.toml's requests change ignored once requirements.txt is forced", server.createBody)
+	}
+}
+
+// TestRunFailsWhenPipDevRequirementsPathSetWithPyproject checks that
+// --pip-dev-requirements-path is rejected once pyproject.toml is the
+// Requirements Format actually in effect, whether that is auto-detected (as
+// here) or explicitly forced: pyproject.toml supplies its own split via
+// [dependency-groups], so a second file naming the split has no meaning.
+func TestRunFailsWhenPipDevRequirementsPathSetWithPyproject(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	baseFiles := map[string]string{"pyproject.toml": "[project]\ndependencies = [\"Django==4.2.10\"]\n"}
+	headFiles := map[string]string{"pyproject.toml": "[project]\ndependencies = [\"Django==4.2.11\"]\n"}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	args := append(runArgs(repoDir, server.URL, "123", "45"),
+		"--pip-dev-requirements-path", "requirements-dev.txt")
+
+	err := run(args, io.Discard)
+	if err == nil {
+		t.Fatal("run() error = nil, want a config error")
+	}
+	if !strings.Contains(err.Error(), "pip-dev-requirements-path") {
+		t.Errorf("run() error = %q, want it to name pip-dev-requirements-path", err.Error())
+	}
+	if server.createCalled || server.updateCalled {
+		t.Error("expected no Bot Comment to be created or updated when the run fails on a config error")
+	}
+}
+
+// TestRunPipDynamicDependenciesIsInactive checks that a pyproject.toml
+// declaring dynamic = ["dependencies"] is treated the same as pip having no
+// Dependency File at all (see CONTEXT.md: Requirements Format): PEP 621
+// sanctions computing the real list at build time, outside the file, so
+// there is nothing here to report rather than a lie about there being zero
+// dependencies.
+func TestRunPipDynamicDependenciesIsInactive(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	// composer.lock also changes, so the report is non-empty and a Bot
+	// Comment actually gets created (an all-empty report creates nothing, see
+	// TestDecideAction) - the point under test is that the pip section is
+	// absent from it, not that the run produces no comment at all.
+	dynamic := "[project]\ndynamic = [\"dependencies\"]\n"
+	baseFiles := map[string]string{"pyproject.toml": dynamic, "composer.lock": testBaseLock}
+	headFiles := map[string]string{"pyproject.toml": dynamic + "\n# touched\n", "composer.lock": testHeadLock}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	if err := run(runArgs(repoDir, server.URL, "123", "45"), io.Discard); err != nil {
+		t.Fatalf("run() unexpected error: %v", err)
+	}
+
+	if !server.createCalled {
+		t.Fatal("expected CreateNote to be called")
+	}
+	if !strings.Contains(server.createBody, "### Composer") {
+		t.Errorf("create note body = %q, want it to contain the Composer section", server.createBody)
+	}
+	if strings.Contains(server.createBody, "### pip") {
+		t.Errorf("create note body = %q, want no pip section: dynamic dependencies are unreadable, not zero", server.createBody)
+	}
+}
+
 func TestRunFailsOnConflictingJSLockfiles(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")

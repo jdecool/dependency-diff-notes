@@ -35,12 +35,18 @@ Two Lockfiles of different JavaScript package managers coexisting at the *same* 
 An operator can pre-empt this conflict by restricting the Considered Ecosystems (see below) to keep at most one JavaScript Ecosystem — the excluded one is then dropped for the whole run and never competes for the role.
 
 **Requirements File**:
-The kind of Dependency File recording the constraints a project *declares* rather than the versions those constraints resolved to: `requirements.txt`, pip's format, and the only one of its kind so far.
+The kind of Dependency File recording the constraints a project *declares* rather than the versions those constraints resolved to: pip's, read from either of two Requirements Formats (see below), and the only Ecosystem of this kind so far.
 Only an exact `==` pin names a single version; a range (`>=4.0,<5`), a compatible-release operator (`~=2.31.0`), or a bare package name constrains a version without naming one, and is reported verbatim as an undifferentiated change rather than guessed at.
 This is why a pip section can show `>=4.0,<5` in the same column another row shows `4.2.11`: the two say different kinds of thing, and the bot does not have the resolution that would reconcile them.
-A Requirements File records no production/development distinction of its own - the convention is a second file - so a pip section reports one undifferentiated Dependencies group unless the operator names that second file, which is what supplies the split (see `docs/adr/0009-pip-requirements-as-declared-constraints.md`).
-Its `-r` include directives are not followed: a Dependency File is one file, and leaving the includes alone is also what keeps a development file that opens with `-r requirements.txt` from repeating every production package in the Development group.
 _Avoid_: requirements lockfile, pip lockfile (both imply a resolution it does not record)
+
+**Requirements Format**:
+The shape a pip Requirements File takes: `requirements.txt`, a line-oriented text format, or `pyproject.toml`'s PEP 621 `[project.dependencies]`, a TOML table.
+Both name the same kind of thing (declared constraints) and share the same PEP 508 requirement-string grammar (name, extras, marker, version specifier), but only `pyproject.toml` can also carry PEP 735's `[dependency-groups]`, which is what lets it supply the Production/Development split on its own (see below).
+The two coexisting at the same ref is a conflict the bot refuses to guess about and fails the run over, the same as two JavaScript Lockfiles at the same ref (see Lockfile) - resolved by `--pip-requirements-format`, which names the one to read and stops the other from being read at all (see `docs/adr/0011-pyproject-toml-requirements-format.md`).
+`requirements.txt`'s `-r`/`-c` include directives are not followed, since following them would turn a Dependency File into a file tree; `pyproject.toml`'s `[dependency-groups]` `include-group` references are followed, since they never leave the file being parsed.
+A `pyproject.toml` declaring `dynamic = ["dependencies"]` is treated as pip being inactive at that ref: PEP 621 sanctions computing the real list at build time, outside the file, so there is nothing there to read rather than nothing there by omission.
+_Avoid_: pip format (ambiguous with Version Scheme, which is also sometimes called a format)
 
 **Considered Ecosystems**:
 The set of Ecosystems the bot is permitted to examine for a run, as declared by the operator; all Ecosystems by default.
@@ -96,7 +102,8 @@ Both include direct and transitive packages — the report is not filtered to di
 Three cases report a single undifferentiated **Dependencies** group instead of this split:
 Yarn's Lockfile (`yarn.lock`, both Classic and Berry) carries no such distinction at all — that information lives only in `package.json`, which the bot does not cross-reference.
 pnpm's Lockfile (`pnpm-lock.yaml`) distinguishes them in lockfileVersion 5.x and 6.0 (a per-package `dev` flag, same as npm), but that flag was dropped entirely in lockfileVersion 9.0 — the distinction there lives only per-workspace-importer, which the bot does not walk — so which grouping a pnpm section uses depends on the lockfileVersion of the Lockfile that was actually read, not on the Ecosystem alone.
-pip's Requirements File carries no distinction either, and unlike the other two it can be given one: the split comes from a *second* file, so a pip section reports the two groups when the operator names that file and one undifferentiated group when they don't - the only case where the grouping follows the run's configuration rather than the file's contents.
+pip's Requirements File carries no distinction of its own when the Requirements Format is `requirements.txt`: the split then comes from a *second* file, so a pip section reports the two groups when the operator names that file (`--pip-dev-requirements-path`) and one undifferentiated group when they don't - the one case where the grouping follows the run's configuration rather than the file's contents.
+When the Requirements Format is `pyproject.toml`, the file supplies the split itself: `[project.dependencies]` is Production, every group in `[dependency-groups]` flattened together is Development, and `--pip-dev-requirements-path` is a configuration error rather than a second lever on top of it (see `docs/adr/0011-pyproject-toml-requirements-format.md`).
 
 **Report Destination**:
 Where the Dependency Report lands on a Change Request: the Bot Comment or the Description Region.

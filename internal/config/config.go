@@ -90,6 +90,55 @@ func parseReportFold(raw string) (report.Fold, error) {
 	}
 }
 
+// PipRequirementsFormat selects which pip Requirements Format (see
+// CONTEXT.md) the bot reads dependency state from.
+type PipRequirementsFormat int
+
+const (
+	// PipRequirementsFormatAuto is the default: both requirements.txt and
+	// pyproject.toml are checked for at each ref, independently, and it is
+	// an error for both to be present at once (see CONTEXT.md: Requirements
+	// Format).
+	PipRequirementsFormatAuto PipRequirementsFormat = iota
+	// PipRequirementsFormatRequirements forces requirements.txt; pyproject.toml
+	// is never read, so it cannot conflict.
+	PipRequirementsFormatRequirements
+	// PipRequirementsFormatPyproject forces pyproject.toml; requirements.txt
+	// is never read, so it cannot conflict.
+	PipRequirementsFormatPyproject
+)
+
+// String returns the format's CLI spelling, so error messages and flag
+// descriptions use the same word an operator types.
+func (f PipRequirementsFormat) String() string {
+	switch f {
+	case PipRequirementsFormatRequirements:
+		return "requirements"
+	case PipRequirementsFormatPyproject:
+		return "pyproject"
+	default:
+		return "auto"
+	}
+}
+
+// parsePipRequirementsFormat parses the --pip-requirements-format value.
+// Empty means the default (auto-detect, per-ref, erroring if both formats
+// are present); anything unrecognized is a hard error, for the same reason
+// an unknown report destination is — an operator finds out immediately
+// rather than the flag being silently ignored.
+func parsePipRequirementsFormat(raw string) (PipRequirementsFormat, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return PipRequirementsFormatAuto, nil
+	case "requirements":
+		return PipRequirementsFormatRequirements, nil
+	case "pyproject":
+		return PipRequirementsFormatPyproject, nil
+	default:
+		return 0, fmt.Errorf("pip-requirements-format: unknown format %q (want \"requirements\" or \"pyproject\")", raw)
+	}
+}
+
 // Config holds everything the bot needs to run for one invocation.
 type Config struct {
 	Forge Forge
@@ -111,12 +160,24 @@ type Config struct {
 
 	// PipDevRequirementsPath is the path to a second Requirements File
 	// holding the pip Ecosystem's development dependencies. It has no
-	// default: a requirements file records no production/development
+	// default: a requirements.txt file records no production/development
 	// distinction of its own, so unless the operator names the second file
 	// there is nothing to say the first one holds production dependencies,
 	// and the pip section reports a single undifferentiated Dependencies
-	// group instead (see CONTEXT.md: Requirements File).
+	// group instead (see CONTEXT.md: Requirements File). It only applies
+	// when the Requirements Format in effect is requirements.txt — set
+	// alongside a pyproject.toml read, it is a configuration error, since
+	// pyproject.toml supplies the split itself via [dependency-groups] (see
+	// docs/adr/0011-pyproject-toml-requirements-format.md).
 	PipDevRequirementsPath string
+
+	// PipRequirementsFormat selects which pip Requirements Format to read
+	// (see CONTEXT.md). Defaults to auto-detection.
+	PipRequirementsFormat PipRequirementsFormat
+
+	// PipPyprojectPath is the path to pyproject.toml (the pyproject
+	// Requirements Format, see CONTEXT.md), defaulting to "pyproject.toml".
+	PipPyprojectPath string
 
 	RepoDir                string
 	InChangeRequestContext bool // true iff ChangeRequestIID resolved to a non-empty value
@@ -152,6 +213,7 @@ const (
 	defaultComposerLockPath    = "composer.lock"
 	defaultNPMLockPath         = "package-lock.json"
 	defaultPipRequirementsPath = "requirements.txt"
+	defaultPipPyprojectPath    = "pyproject.toml"
 	defaultPnpmLockPath        = "pnpm-lock.yaml"
 	defaultYarnLockPath        = "yarn.lock"
 	defaultRepoDir             = "."
@@ -199,7 +261,9 @@ func Load(args []string) (Config, error) {
 	composerLockPath := fs.String("composer-lock-path", "", "Path to composer.lock (default: $DEPENDENCY_DIFF_NOTES_COMPOSER_LOCK_PATH, or \"composer.lock\")")
 	npmLockPath := fs.String("npm-lock-path", "", "Path to package-lock.json (default: $DEPENDENCY_DIFF_NOTES_NPM_LOCK_PATH, or \"package-lock.json\")")
 	pipRequirementsPath := fs.String("pip-requirements-path", "", "Path to requirements.txt (default: $DEPENDENCY_DIFF_NOTES_PIP_REQUIREMENTS_PATH, or \"requirements.txt\")")
-	pipDevRequirementsPath := fs.String("pip-dev-requirements-path", "", "Path to a second requirements file holding development dependencies (default: $DEPENDENCY_DIFF_NOTES_PIP_DEV_REQUIREMENTS_PATH, or none, in which case pip reports one undifferentiated group)")
+	pipDevRequirementsPath := fs.String("pip-dev-requirements-path", "", "Path to a second requirements file holding development dependencies; only valid when pip reads requirements.txt (default: $DEPENDENCY_DIFF_NOTES_PIP_DEV_REQUIREMENTS_PATH, or none, in which case pip reports one undifferentiated group)")
+	pipRequirementsFormat := fs.String("pip-requirements-format", "", "Which pip Requirements Format to read: \"requirements\" or \"pyproject\" (default: $DEPENDENCY_DIFF_NOTES_PIP_REQUIREMENTS_FORMAT, or auto-detected — an error if both requirements.txt and pyproject.toml are present at the same ref)")
+	pipPyprojectPath := fs.String("pip-pyproject-path", "", "Path to pyproject.toml (default: $DEPENDENCY_DIFF_NOTES_PIP_PYPROJECT_PATH, or \"pyproject.toml\")")
 	pnpmLockPath := fs.String("pnpm-lock-path", "", "Path to pnpm-lock.yaml (default: $DEPENDENCY_DIFF_NOTES_PNPM_LOCK_PATH, or \"pnpm-lock.yaml\")")
 	yarnLockPath := fs.String("yarn-lock-path", "", "Path to yarn.lock (default: $DEPENDENCY_DIFF_NOTES_YARN_LOCK_PATH, or \"yarn.lock\")")
 	repoDir := fs.String("repo-dir", "", "Path to the repository checkout (default: \".\")")
@@ -228,6 +292,11 @@ func Load(args []string) (Config, error) {
 		return Config{}, err
 	}
 
+	pipFormat, err := parsePipRequirementsFormat(resolve(*pipRequirementsFormat, "DEPENDENCY_DIFF_NOTES_PIP_REQUIREMENTS_FORMAT", ""))
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
 		Forge:             forge,
 		ReportDestination: destination,
@@ -239,6 +308,8 @@ func Load(args []string) (Config, error) {
 
 		PipRequirementsPath:    resolve(*pipRequirementsPath, "DEPENDENCY_DIFF_NOTES_PIP_REQUIREMENTS_PATH", defaultPipRequirementsPath),
 		PipDevRequirementsPath: resolve(*pipDevRequirementsPath, "DEPENDENCY_DIFF_NOTES_PIP_DEV_REQUIREMENTS_PATH", ""),
+		PipRequirementsFormat:  pipFormat,
+		PipPyprojectPath:       resolve(*pipPyprojectPath, "DEPENDENCY_DIFF_NOTES_PIP_PYPROJECT_PATH", defaultPipPyprojectPath),
 
 		RepoDir:              resolveNoEnv(*repoDir, defaultRepoDir),
 		Source:               resolveNoEnv(*source, ""),

@@ -111,6 +111,12 @@ type ecosystemSpec struct {
 	// Requirements File). Empty everywhere else, and empty for pip too
 	// unless the operator names the file.
 	devPath string
+	// lockAt overrides lockPath/parse/devPath when set, for pip: its
+	// Dependency File can be either of two Requirements Formats
+	// (requirements.txt or pyproject.toml, see CONTEXT.md), which lockPath
+	// alone cannot name and whose resolution can differ per endpoint under
+	// auto-detection (see pipLockAt). nil for every other Ecosystem.
+	lockAt func(fileReader) (lockfile.Lock, error)
 }
 
 // ecosystemSpecs returns the spec for every Ecosystem the bot knows how to
@@ -123,7 +129,7 @@ func ecosystemSpecs(cfg config.Config) []ecosystemSpec {
 	all := []ecosystemSpec{
 		{ecosystem: lockfile.Composer, lockPath: cfg.ComposerLockPath, parse: composerlock.Parse},
 		{ecosystem: lockfile.NPM, lockPath: cfg.NPMLockPath, parse: npmlock.Parse, jsFamily: true},
-		{ecosystem: lockfile.Pip, lockPath: cfg.PipRequirementsPath, parse: pipreq.Parse, devPath: cfg.PipDevRequirementsPath},
+		{ecosystem: lockfile.Pip, lockAt: pipLockAt(cfg)},
 		{ecosystem: lockfile.Pnpm, lockPath: cfg.PnpmLockPath, parse: pnpmlock.Parse, jsFamily: true},
 		{ecosystem: lockfile.Yarn, lockPath: cfg.YarnLockPath, parse: yarnlock.Parse, jsFamily: true},
 	}
@@ -298,23 +304,126 @@ func checkJSFamilyConflict(ep endpoint, specs []ecosystemSpec) error {
 // requirements file cannot tell which of the two roles it is being read for -
 // the distinction is the operator's declaration, not something in the file. A
 // spec with no devPath yields the parser's own result unchanged, which for pip
-// is the single undifferentiated group.
+// reading requirements.txt is the single undifferentiated group.
+//
+// pip's spec carries lockAt instead of lockPath/parse/devPath, since which
+// Requirements Format applies can differ per endpoint (see pipLockAt).
 func lockFor(read fileReader, spec ecosystemSpec) (lockfile.Lock, error) {
-	production, err := lockAt(read, spec.lockPath, spec.parse)
+	if spec.lockAt != nil {
+		return spec.lockAt(read)
+	}
+
+	return composedLock(read, spec.lockPath, spec.devPath, spec.parse)
+}
+
+// composedLock reads and parses lockPath, composing devPath's parse as well
+// when devPath is set. Factored out of lockFor so pip's requirements.txt
+// branch (see pipLockAt) can reuse the same devPath composition the generic
+// path uses for every other Ecosystem.
+func composedLock(read fileReader, lockPath, devPath string, parse func([]byte) (lockfile.Lock, error)) (lockfile.Lock, error) {
+	production, err := lockAt(read, lockPath, parse)
 	if err != nil {
 		return lockfile.Lock{}, err
 	}
 
-	if spec.devPath == "" {
+	if devPath == "" {
 		return production, nil
 	}
 
-	development, err := lockAt(read, spec.devPath, spec.parse)
+	development, err := lockAt(read, devPath, parse)
 	if err != nil {
 		return lockfile.Lock{}, err
 	}
 
 	return pipreq.Compose(production, development), nil
+}
+
+// pipLockAt returns the lockAt function for pip's ecosystemSpec: unlike every
+// other Ecosystem, pip's Dependency File can be either of two Requirements
+// Formats (see CONTEXT.md), so locating and parsing it needs cfg's
+// configuration rather than one fixed path and parser.
+func pipLockAt(cfg config.Config) func(fileReader) (lockfile.Lock, error) {
+	return func(read fileReader) (lockfile.Lock, error) {
+		switch cfg.PipRequirementsFormat {
+		case config.PipRequirementsFormatRequirements:
+			return pipRequirementsLockAt(read, cfg)
+		case config.PipRequirementsFormatPyproject:
+			return pipPyprojectLockAt(read, cfg)
+		default:
+			return pipAutoLockAt(read, cfg)
+		}
+	}
+}
+
+// pipRequirementsLockAt reads and parses requirements.txt, composing
+// --pip-dev-requirements-path when the operator named one — the one
+// Requirements Format that needs a second file to report the
+// Production/Development split at all (see CONTEXT.md: Requirements File).
+func pipRequirementsLockAt(read fileReader, cfg config.Config) (lockfile.Lock, error) {
+	return composedLock(read, cfg.PipRequirementsPath, cfg.PipDevRequirementsPath, pipreq.Parse)
+}
+
+// pipAutoLockAt resolves pip's Requirements Format at one endpoint by
+// checking which of requirements.txt and pyproject.toml is actually present
+// there (see CONTEXT.md: Requirements Format). The two coexisting at the same
+// ref is a conflict the bot refuses to guess about, the same as two
+// JavaScript Lockfiles at the same ref (see checkJSFamilyConflict) — resolved
+// by --pip-requirements-format, which this function is not reached at all
+// when set (see pipLockAt).
+func pipAutoLockAt(read fileReader, cfg config.Config) (lockfile.Lock, error) {
+	requirementsPresent, err := filePresent(read, cfg.PipRequirementsPath)
+	if err != nil {
+		return lockfile.Lock{}, err
+	}
+
+	pyprojectPresent, err := filePresent(read, cfg.PipPyprojectPath)
+	if err != nil {
+		return lockfile.Lock{}, err
+	}
+
+	switch {
+	case requirementsPresent && pyprojectPresent:
+		return lockfile.Lock{}, fmt.Errorf(
+			"conflicting pip Requirements Formats: both %s and %s are present — set --pip-requirements-format to say which one is authoritative",
+			cfg.PipRequirementsPath, cfg.PipPyprojectPath)
+	case requirementsPresent:
+		return pipRequirementsLockAt(read, cfg)
+	case pyprojectPresent:
+		return pipPyprojectLockAt(read, cfg)
+	default:
+		return lockfile.Lock{}, nil
+	}
+}
+
+// pipPyprojectLockAt reads and parses pyproject.toml, rejecting
+// --pip-dev-requirements-path: pyproject.toml supplies its own
+// Production/Development split via [dependency-groups], so a second file
+// naming the split has no meaning once pyproject.toml is the Requirements
+// Format actually in effect — explicitly forced or arrived at here by
+// auto-detection, the error is the same either way (see CONTEXT.md:
+// Requirements Format, docs/adr/0011-pyproject-toml-requirements-format.md).
+func pipPyprojectLockAt(read fileReader, cfg config.Config) (lockfile.Lock, error) {
+	if cfg.PipDevRequirementsPath != "" {
+		return lockfile.Lock{}, fmt.Errorf(
+			"pip-dev-requirements-path is not valid when pip reads pyproject.toml (%s): pyproject.toml supplies its own Production/Development split via [dependency-groups]",
+			cfg.PipPyprojectPath)
+	}
+
+	return lockAt(read, cfg.PipPyprojectPath, pipreq.ParsePyproject)
+}
+
+// filePresent reports whether path exists at the endpoint read reads from,
+// treating gitref.ErrFileNotFound as absence and any other error as a hard
+// failure.
+func filePresent(read fileReader, path string) (bool, error) {
+	if _, err := read(path); err != nil {
+		if errors.Is(err, gitref.ErrFileNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	return true, nil
 }
 
 // lockAt reads and parses a Dependency File using read (one endpoint's fileReader)
