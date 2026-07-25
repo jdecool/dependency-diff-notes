@@ -152,6 +152,7 @@ type Config struct {
 	ComposerLockPath string // path to composer.lock (Composer Ecosystem, see CONTEXT.md)
 	NPMLockPath      string // path to package-lock.json (npm Ecosystem, see CONTEXT.md)
 	PnpmLockPath     string // path to pnpm-lock.yaml (pnpm Ecosystem, see CONTEXT.md)
+	UvLockPath       string // path to uv.lock (uv Ecosystem, see CONTEXT.md)
 	YarnLockPath     string // path to yarn.lock (Yarn Ecosystem, see CONTEXT.md)
 
 	// PipRequirementsPath is the path to the pip Ecosystem's Requirements
@@ -215,6 +216,7 @@ const (
 	defaultPipRequirementsPath = "requirements.txt"
 	defaultPipPyprojectPath    = "pyproject.toml"
 	defaultPnpmLockPath        = "pnpm-lock.yaml"
+	defaultUvLockPath          = "uv.lock"
 	defaultYarnLockPath        = "yarn.lock"
 	defaultRepoDir             = "."
 )
@@ -265,6 +267,7 @@ func Load(args []string) (Config, error) {
 	pipRequirementsFormat := fs.String("pip-requirements-format", "", "Which pip Requirements Format to read: \"requirements\" or \"pyproject\" (default: $DEPENDENCY_DIFF_NOTES_PIP_REQUIREMENTS_FORMAT, or auto-detected — an error if both requirements.txt and pyproject.toml are present at the same ref)")
 	pipPyprojectPath := fs.String("pip-pyproject-path", "", "Path to pyproject.toml (default: $DEPENDENCY_DIFF_NOTES_PIP_PYPROJECT_PATH, or \"pyproject.toml\")")
 	pnpmLockPath := fs.String("pnpm-lock-path", "", "Path to pnpm-lock.yaml (default: $DEPENDENCY_DIFF_NOTES_PNPM_LOCK_PATH, or \"pnpm-lock.yaml\")")
+	uvLockPath := fs.String("uv-lock-path", "", "Path to uv.lock (default: $DEPENDENCY_DIFF_NOTES_UV_LOCK_PATH, or \"uv.lock\")")
 	yarnLockPath := fs.String("yarn-lock-path", "", "Path to yarn.lock (default: $DEPENDENCY_DIFF_NOTES_YARN_LOCK_PATH, or \"yarn.lock\")")
 	repoDir := fs.String("repo-dir", "", "Path to the repository checkout (default: \".\")")
 	ecosystems := fs.String("ecosystems", "", "Comma-separated Ecosystems to consider, e.g. \"composer,pnpm\" (default: $DEPENDENCY_DIFF_NOTES_ECOSYSTEMS, or all present)")
@@ -304,6 +307,7 @@ func Load(args []string) (Config, error) {
 		ComposerLockPath:  resolve(*composerLockPath, "DEPENDENCY_DIFF_NOTES_COMPOSER_LOCK_PATH", defaultComposerLockPath),
 		NPMLockPath:       resolve(*npmLockPath, "DEPENDENCY_DIFF_NOTES_NPM_LOCK_PATH", defaultNPMLockPath),
 		PnpmLockPath:      resolve(*pnpmLockPath, "DEPENDENCY_DIFF_NOTES_PNPM_LOCK_PATH", defaultPnpmLockPath),
+		UvLockPath:        resolve(*uvLockPath, "DEPENDENCY_DIFF_NOTES_UV_LOCK_PATH", defaultUvLockPath),
 		YarnLockPath:      resolve(*yarnLockPath, "DEPENDENCY_DIFF_NOTES_YARN_LOCK_PATH", defaultYarnLockPath),
 
 		PipRequirementsPath:    resolve(*pipRequirementsPath, "DEPENDENCY_DIFF_NOTES_PIP_REQUIREMENTS_PATH", defaultPipRequirementsPath),

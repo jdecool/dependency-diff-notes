@@ -810,6 +810,179 @@ func TestRunPipDynamicDependenciesIsInactive(t *testing.T) {
 	}
 }
 
+// uvLock builds a minimal uv.lock declaring a single production dependency,
+// flask, at the given version - just enough to exercise Parse without
+// needing the uv binary itself.
+func uvLock(flaskVersion string) string {
+	return "version = 1\n\n" +
+		"[[package]]\n" +
+		`name = "myapp"` + "\n" +
+		`version = "0.1.0"` + "\n" +
+		`source = { virtual = "." }` + "\n" +
+		`dependencies = [{ name = "flask" }]` + "\n\n" +
+		"[[package]]\n" +
+		`name = "flask"` + "\n" +
+		`version = "` + flaskVersion + `"` + "\n" +
+		`source = { registry = "https://pypi.org/simple" }` + "\n"
+}
+
+// TestRunReportsUvSection checks the uv Ecosystem end to end: a plain
+// uv.lock with no pip Requirements File in sight reports its own section,
+// walked from the root project's dependencies (see CONTEXT.md: Ecosystem,
+// Production dependencies / Development dependencies).
+func TestRunReportsUvSection(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	baseFiles := map[string]string{"uv.lock": uvLock("3.0.0")}
+	headFiles := map[string]string{"uv.lock": uvLock("3.1.0")}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	if err := run(runArgs(repoDir, server.URL, "123", "45"), io.Discard); err != nil {
+		t.Fatalf("run() unexpected error: %v", err)
+	}
+
+	if !server.createCalled {
+		t.Fatal("expected CreateNote to be called")
+	}
+	if !strings.Contains(server.createBody, "### uv") {
+		t.Errorf("create note body = %q, want it to contain a uv section", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "3.0.0 → 3.1.0") {
+		t.Errorf("create note body = %q, want the flask version move reported", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "https://pypi.org/project/flask/") {
+		t.Errorf("create note body = %q, want the package name linked to its PyPI project page", server.createBody)
+	}
+}
+
+// TestRunUvPrecedenceSuppressesPip checks Ecosystem Precedence (see
+// CONTEXT.md): uv.lock present at a ref makes pip inactive there, even though
+// pyproject.toml - pip's own Requirements Format - is present too, and even
+// though auto-detection would otherwise have happily read it. The bot also
+// explains why on its human-facing output.
+func TestRunUvPrecedenceSuppressesPip(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	pyproject := func(djangoVersion string) string {
+		return "[project]\n" + `dependencies = ["Django==` + djangoVersion + `"]` + "\n"
+	}
+
+	baseFiles := map[string]string{"pyproject.toml": pyproject("4.2.10"), "uv.lock": uvLock("3.0.0")}
+	headFiles := map[string]string{"pyproject.toml": pyproject("4.2.11"), "uv.lock": uvLock("3.1.0")}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	var buf bytes.Buffer
+	if err := run(runArgs(repoDir, server.URL, "123", "45"), &buf); err != nil {
+		t.Fatalf("run() unexpected error: %v", err)
+	}
+
+	if !server.createCalled {
+		t.Fatal("expected CreateNote to be called")
+	}
+	if !strings.Contains(server.createBody, "### uv") {
+		t.Errorf("create note body = %q, want it to contain a uv section", server.createBody)
+	}
+	if strings.Contains(server.createBody, "### pip") {
+		t.Errorf("create note body = %q, want no pip section: uv.lock takes precedence", server.createBody)
+	}
+	if strings.Contains(server.createBody, "4.2.10") || strings.Contains(server.createBody, "4.2.11") {
+		t.Errorf("create note body = %q, want pyproject.toml's django change ignored entirely", server.createBody)
+	}
+
+	if out := buf.String(); !strings.Contains(out, "uv.lock present at") || !strings.Contains(out, "pip Ecosystem is inactive") {
+		t.Errorf("run() output = %q, want it to explain Ecosystem Precedence suppressed pip", out)
+	}
+}
+
+// TestRunUvPrecedenceIgnoresPipRequirementsFormatFlag checks that forcing
+// pip's Requirements Format does not resurrect it once uv.lock is present:
+// pip is inactive whichever format it would otherwise have read, so there is
+// nothing left for the flag to conflict with.
+func TestRunUvPrecedenceIgnoresPipRequirementsFormatFlag(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	pyproject := "[project]\ndependencies = [\"Django==4.2.10\"]\n"
+	baseFiles := map[string]string{"pyproject.toml": pyproject, "uv.lock": uvLock("3.0.0")}
+	headFiles := map[string]string{"pyproject.toml": pyproject, "uv.lock": uvLock("3.1.0")}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	args := append(runArgs(repoDir, server.URL, "123", "45"), "--pip-requirements-format", "pyproject")
+	if err := run(args, io.Discard); err != nil {
+		t.Fatalf("run() unexpected error: %v", err)
+	}
+
+	if !server.createCalled {
+		t.Fatal("expected CreateNote to be called")
+	}
+	if strings.Contains(server.createBody, "### pip") {
+		t.Errorf("create note body = %q, want no pip section even with the format forced", server.createBody)
+	}
+}
+
+// TestRunAllowlistDefusesUvPrecedence checks the escape hatch Ecosystem
+// Precedence relies on: excluding uv from the Considered Ecosystems (see
+// CONTEXT.md) drops it for the whole run, so it never becomes active and
+// never suppresses pip - the same allowlist that defuses the JavaScript
+// Lockfile conflict (see TestRunAllowlistDefusesConflictingJSLockfiles).
+func TestRunAllowlistDefusesUvPrecedence(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	pyproject := func(djangoVersion string) string {
+		return "[project]\n" + `dependencies = ["Django==` + djangoVersion + `"]` + "\n"
+	}
+
+	baseFiles := map[string]string{"pyproject.toml": pyproject("4.2.10"), "uv.lock": uvLock("3.0.0")}
+	headFiles := map[string]string{"pyproject.toml": pyproject("4.2.11"), "uv.lock": uvLock("3.1.0")}
+
+	repoDir := setupMultiFileOrchestrationRepo(t, baseFiles, headFiles)
+	server := newFakeGitLabServer(t, "123", "45", nil)
+
+	args := append(runArgs(repoDir, server.URL, "123", "45"), "--ecosystems", "pip")
+
+	var buf bytes.Buffer
+	if err := run(args, &buf); err != nil {
+		t.Fatalf("run() unexpected error: %v", err)
+	}
+
+	if !server.createCalled {
+		t.Fatal("expected CreateNote to be called")
+	}
+	if strings.Contains(server.createBody, "### uv") {
+		t.Errorf("create note body = %q, want uv excluded by the allowlist", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "### pip") {
+		t.Errorf("create note body = %q, want pip active again once uv is excluded", server.createBody)
+	}
+	if !strings.Contains(server.createBody, "4.2.10 → 4.2.11") {
+		t.Errorf("create note body = %q, want the django pin reported as a version move", server.createBody)
+	}
+	if out := buf.String(); strings.Contains(out, "Ecosystem Precedence") {
+		t.Errorf("run() output = %q, want no Ecosystem Precedence note once uv is excluded from the allowlist", out)
+	}
+}
+
 func TestRunFailsOnConflictingJSLockfiles(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")

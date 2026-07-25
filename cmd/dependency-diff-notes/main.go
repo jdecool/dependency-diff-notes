@@ -21,6 +21,7 @@ import (
 	"github.com/jdecool/dependency-diff-notes/internal/pipreq"
 	"github.com/jdecool/dependency-diff-notes/internal/pnpmlock"
 	"github.com/jdecool/dependency-diff-notes/internal/report"
+	"github.com/jdecool/dependency-diff-notes/internal/uvlock"
 	"github.com/jdecool/dependency-diff-notes/internal/yarnlock"
 )
 
@@ -72,14 +73,14 @@ func run(args []string, out io.Writer) error {
 
 	switch {
 	case cfg.InChangeRequestContext:
-		diff, err := computeDiff(cfg)
+		diff, err := computeDiff(cfg, out)
 		if err != nil {
 			return err
 		}
 		return publishReport(context.Background(), cfg, diff, out)
 
 	case cfg.TargetBranch != "":
-		diff, err := computeDiff(cfg)
+		diff, err := computeDiff(cfg, out)
 		if err != nil {
 			return err
 		}
@@ -131,6 +132,7 @@ func ecosystemSpecs(cfg config.Config) []ecosystemSpec {
 		{ecosystem: lockfile.NPM, lockPath: cfg.NPMLockPath, parse: npmlock.Parse, jsFamily: true},
 		{ecosystem: lockfile.Pip, lockAt: pipLockAt(cfg)},
 		{ecosystem: lockfile.Pnpm, lockPath: cfg.PnpmLockPath, parse: pnpmlock.Parse, jsFamily: true},
+		{ecosystem: lockfile.Uv, lockPath: cfg.UvLockPath, parse: uvlock.Parse},
 		{ecosystem: lockfile.Yarn, lockPath: cfg.YarnLockPath, parse: yarnlock.Parse, jsFamily: true},
 	}
 
@@ -228,8 +230,9 @@ func resolveEndpoints(cfg config.Config) (base, head endpoint, err error) {
 
 // computeDiff returns the Dependency Report: the Dependency Changes for every
 // Ecosystem the bot knows how to read (see ecosystemSpecs), computed between
-// the base and head endpoints resolved from cfg.
-func computeDiff(cfg config.Config) (dependencydiff.Report, error) {
+// the base and head endpoints resolved from cfg. Human-facing notes about how
+// the report was assembled (see lockForEndpoint) are written to out.
+func computeDiff(cfg config.Config, out io.Writer) (dependencydiff.Report, error) {
 	base, head, err := resolveEndpoints(cfg)
 	if err != nil {
 		return dependencydiff.Report{}, err
@@ -246,12 +249,12 @@ func computeDiff(cfg config.Config) (dependencydiff.Report, error) {
 	var report dependencydiff.Report
 
 	for _, spec := range specs {
-		baseLock, err := lockFor(base.read, spec)
+		baseLock, err := lockForEndpoint(base, spec, cfg, out)
 		if err != nil {
 			return dependencydiff.Report{}, fmt.Errorf("%s: %w", base.label, err)
 		}
 
-		headLock, err := lockFor(head.read, spec)
+		headLock, err := lockForEndpoint(head, spec, cfg, out)
 		if err != nil {
 			return dependencydiff.Report{}, fmt.Errorf("%s: %w", head.label, err)
 		}
@@ -260,6 +263,26 @@ func computeDiff(cfg config.Config) (dependencydiff.Report, error) {
 	}
 
 	return report, nil
+}
+
+// lockForEndpoint reads spec's Lock at ep, applying Ecosystem Precedence (see
+// CONTEXT.md) first: when spec is pip and uv.lock is present at ep, pip is
+// inactive there regardless of which Requirements Format it would otherwise
+// have read, and a note is written to out explaining why. Every other spec is
+// unaffected and falls straight through to lockFor.
+func lockForEndpoint(ep endpoint, spec ecosystemSpec, cfg config.Config, out io.Writer) (lockfile.Lock, error) {
+	if spec.ecosystem == lockfile.Pip && cfg.ConsidersEcosystem(lockfile.Uv) {
+		present, err := filePresent(ep.read, cfg.UvLockPath)
+		if err != nil {
+			return lockfile.Lock{}, err
+		}
+		if present {
+			fmt.Fprintf(out, "%s present at %s: the pip Ecosystem is inactive there (see CONTEXT.md: Ecosystem Precedence)\n", cfg.UvLockPath, ep.label)
+			return lockfile.Lock{}, nil
+		}
+	}
+
+	return lockFor(ep.read, spec)
 }
 
 // checkJSFamilyConflict returns an error if more than one jsFamily

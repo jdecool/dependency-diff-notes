@@ -23,6 +23,7 @@ const (
 	NPM
 	Pip
 	Pnpm
+	Uv
 	Yarn
 )
 
@@ -32,7 +33,7 @@ const (
 //
 // The order is alphabetical, which is also the order Ecosystem sections appear
 // in a Dependency Report.
-var knownEcosystems = []Ecosystem{Composer, NPM, Pip, Pnpm, Yarn}
+var knownEcosystems = []Ecosystem{Composer, NPM, Pip, Pnpm, Uv, Yarn}
 
 // String returns the human-readable Ecosystem name, used as the section
 // heading in the Bot Comment and as the canonical command-line token (matched
@@ -45,6 +46,8 @@ func (e Ecosystem) String() string {
 		return "pip"
 	case Pnpm:
 		return "pnpm"
+	case Uv:
+		return "uv"
 	case Yarn:
 		return "Yarn"
 	default:
@@ -60,7 +63,7 @@ type VersionScheme int
 
 const (
 	// SchemeSemVer is Semantic Versioning, the scheme of every Ecosystem
-	// whose Dependency File is a Lockfile.
+	// whose Dependency File is a Lockfile, except uv.
 	SchemeSemVer VersionScheme = iota
 	// SchemePEP440 is PEP 440, the scheme of Python's Ecosystems.
 	SchemePEP440
@@ -68,11 +71,11 @@ const (
 
 // VersionScheme returns the Version Scheme e's version labels follow. Naming
 // it on the Ecosystem, rather than switching on the Ecosystem where a
-// comparison happens, is what makes a future Python Ecosystem (poetry, uv,
-// pdm) declare PEP 440 by construction instead of by remembering to extend a
+// comparison happens, is what makes a future Python Ecosystem (poetry, pdm)
+// declare PEP 440 by construction instead of by remembering to extend a
 // switch elsewhere.
 func (e Ecosystem) VersionScheme() VersionScheme {
-	if e == Pip {
+	if e == Pip || e == Uv {
 		return SchemePEP440
 	}
 

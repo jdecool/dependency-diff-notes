@@ -37,6 +37,6 @@ The summary line at the top appears only when more than one Ecosystem changed, a
 </details>
 ````
 
-The `Change` column reports the direction of an update whenever the two versions can be ordered under the ecosystem's own versioning specification: Semantic Versioning for Composer, npm, pnpm and Yarn, and PEP 440 for pip.
+The `Change` column reports the direction of an update whenever the two versions can be ordered under the ecosystem's own versioning specification: Semantic Versioning for Composer, npm, pnpm and Yarn, and PEP 440 for pip and uv.
 When they cannot — a Composer `dev-*` alias, a git dependency, pnpm's `workspace:*`, a pip requirement that is not an exact `==` pin — or when only the resolved commit moved while the version label stayed put, the change is reported as `🔄 Changed` rather than being guessed at as an upgrade.
 Packages are sorted alphabetically by name, across every kind of change: the `Change` column already says what happened, so the ordering is there to help you find a package.

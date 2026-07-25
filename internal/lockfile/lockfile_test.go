@@ -16,10 +16,12 @@ func TestParseEcosystem(t *testing.T) {
 		{name: "npm lowercase", token: "npm", want: NPM},
 		{name: "pip lowercase", token: "pip", want: Pip},
 		{name: "pnpm lowercase", token: "pnpm", want: Pnpm},
+		{name: "uv lowercase", token: "uv", want: Uv},
 		{name: "yarn lowercase", token: "yarn", want: Yarn},
 		{name: "case-insensitive Composer", token: "Composer", want: Composer},
 		{name: "case-insensitive PIP", token: "PIP", want: Pip},
 		{name: "case-insensitive PNPM", token: "PNPM", want: Pnpm},
+		{name: "case-insensitive UV", token: "UV", want: Uv},
 		{name: "case-insensitive YARN", token: "YARN", want: Yarn},
 		{name: "typo is rejected", token: "pmpm", wantErr: "unknown ecosystem"},
 		{name: "empty token is rejected", token: "", wantErr: "unknown ecosystem"},
@@ -37,7 +39,7 @@ func TestParseEcosystem(t *testing.T) {
 					t.Fatalf("ParseEcosystem(%q) error = %q, want it to contain %q", tt.token, err.Error(), tt.wantErr)
 				}
 				// The error lists the accepted tokens so a confused operator can fix it.
-				for _, want := range []string{"composer", "npm", "pip", "pnpm", "yarn"} {
+				for _, want := range []string{"composer", "npm", "pip", "pnpm", "uv", "yarn"} {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("ParseEcosystem(%q) error = %q, want it to list the accepted token %q", tt.token, err.Error(), want)
 					}
@@ -66,6 +68,7 @@ func TestEcosystemVersionScheme(t *testing.T) {
 		{name: "pnpm versions are semver", ecosystem: Pnpm, want: SchemeSemVer},
 		{name: "Yarn versions are semver", ecosystem: Yarn, want: SchemeSemVer},
 		{name: "pip versions are PEP 440", ecosystem: Pip, want: SchemePEP440},
+		{name: "uv versions are PEP 440", ecosystem: Uv, want: SchemePEP440},
 	}
 
 	for _, tt := range tests {
