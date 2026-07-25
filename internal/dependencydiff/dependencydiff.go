@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/jdecool/dependency-diff-notes/internal/lockfile"
+	"github.com/jdecool/dependency-diff-notes/internal/pep440"
 	"github.com/jdecool/dependency-diff-notes/internal/semver"
 )
 
@@ -27,9 +28,10 @@ type Direction int
 const (
 	// DirectionUnknown means no direction is reported: either the Change is
 	// not an Updated one, or at least one of its version labels is not a
-	// version this project can order (a Composer dev-* alias, a git
-	// dependency, pnpm's workspace:*), or it is a Reference Change (see
-	// CONTEXT.md) where the version label did not move at all.
+	// version this project can order under the Ecosystem's Version Scheme (a
+	// Composer dev-* alias, a git dependency, pnpm's workspace:*, a pip
+	// requirement that is not an exact "==" pin), or it is a Reference Change
+	// (see CONTEXT.md) where the version label did not move at all.
 	DirectionUnknown Direction = iota
 	Upgrade
 	Downgrade
@@ -95,14 +97,14 @@ func Diff(ecosystem lockfile.Ecosystem, base, head lockfile.Lock) Section {
 	if base.Combined || head.Combined {
 		return Section{
 			Ecosystem: ecosystem,
-			Combined:  diffPackages(allPackages(base), allPackages(head)),
+			Combined:  diffPackages(ecosystem, allPackages(base), allPackages(head)),
 		}
 	}
 
 	return Section{
 		Ecosystem:   ecosystem,
-		Production:  diffPackages(base.Packages, head.Packages),
-		Development: diffPackages(base.PackagesDev, head.PackagesDev),
+		Production:  diffPackages(ecosystem, base.Packages, head.Packages),
+		Development: diffPackages(ecosystem, base.PackagesDev, head.PackagesDev),
 	}
 }
 
@@ -121,7 +123,9 @@ func allPackages(l lockfile.Lock) []lockfile.Package {
 }
 
 // diffPackages computes the Dependency Changes for a single section (either
-// production or development packages), independently of the other section.
+// production or development packages), independently of the other section. It
+// takes the Ecosystem only to resolve its Version Scheme when reporting a
+// direction (see direction).
 //
 // The result is sorted alphabetically by package name across every change
 // type, not grouped by type: the rendered report carries the type in a column
@@ -129,7 +133,7 @@ func allPackages(l lockfile.Lock) []lockfile.Package {
 // happened to it. No secondary sort key on ChangeType is applied, because it
 // could never break a tie — packages are indexed by name on both sides, so one
 // package yields at most one Change and no two entries here share a name.
-func diffPackages(base, head []lockfile.Package) []Change {
+func diffPackages(ecosystem lockfile.Ecosystem, base, head []lockfile.Package) []Change {
 	baseByName := indexByName(base)
 	headByName := indexByName(head)
 
@@ -157,7 +161,7 @@ func diffPackages(base, head []lockfile.Package) []Change {
 			updated = append(updated, Change{
 				Name:          name,
 				Type:          Updated,
-				Direction:     direction(basePkg.Version, headPkg.Version),
+				Direction:     direction(ecosystem, basePkg.Version, headPkg.Version),
 				FromVersion:   basePkg.Version,
 				ToVersion:     headPkg.Version,
 				FromReference: basePkg.Reference,
@@ -198,8 +202,13 @@ func diffPackages(base, head []lockfile.Package) []Change {
 // be ordered, and equally when they compare equal — the latter being the
 // Reference Change case (see CONTEXT.md), where only the resolved commit moved
 // and there is no direction to report.
-func direction(fromVersion, toVersion string) Direction {
-	cmp, ok := semver.Compare(fromVersion, toVersion)
+//
+// Which comparator applies is the Ecosystem's Version Scheme to declare (see
+// CONTEXT.md), not something inferred by trying each in turn: the bot always
+// knows which Ecosystem it read a label from, so it can order that label
+// against the specification it was actually written to.
+func direction(ecosystem lockfile.Ecosystem, fromVersion, toVersion string) Direction {
+	cmp, ok := compareVersions(ecosystem.VersionScheme(), fromVersion, toVersion)
 	if !ok {
 		return DirectionUnknown
 	}
@@ -212,6 +221,18 @@ func direction(fromVersion, toVersion string) Direction {
 	default:
 		return DirectionUnknown
 	}
+}
+
+// compareVersions orders two version labels under scheme, returning the same
+// (int, bool) contract both comparators expose: the boolean is false when
+// either label is not a version scheme can order, in which case the int is 0
+// and must be ignored.
+func compareVersions(scheme lockfile.VersionScheme, a, b string) (int, bool) {
+	if scheme == lockfile.SchemePEP440 {
+		return pep440.Compare(a, b)
+	}
+
+	return semver.Compare(a, b)
 }
 
 // indexByName builds a lookup of packages by name.

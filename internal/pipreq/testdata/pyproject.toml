@@ -1,0 +1,16 @@
+[project]
+name = "example"
+version = "1.0.0"
+dependencies = [
+    "Django==4.2.11",
+    "requests[security,socks]==2.31.0",
+    "typing_extensions>=4.0,<5",
+]
+
+[project.optional-dependencies]
+docs = ["sphinx"]
+
+[dependency-groups]
+test = ["pytest==8.0.0", "coverage"]
+lint = ["ruff"]
+dev = [{ include-group = "test" }, { include-group = "lint" }, "ipython"]

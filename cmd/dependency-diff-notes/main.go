@@ -18,8 +18,10 @@ import (
 	"github.com/jdecool/dependency-diff-notes/internal/gitref"
 	"github.com/jdecool/dependency-diff-notes/internal/lockfile"
 	"github.com/jdecool/dependency-diff-notes/internal/npmlock"
+	"github.com/jdecool/dependency-diff-notes/internal/pipreq"
 	"github.com/jdecool/dependency-diff-notes/internal/pnpmlock"
 	"github.com/jdecool/dependency-diff-notes/internal/report"
+	"github.com/jdecool/dependency-diff-notes/internal/uvlock"
 	"github.com/jdecool/dependency-diff-notes/internal/yarnlock"
 )
 
@@ -71,14 +73,14 @@ func run(args []string, out io.Writer) error {
 
 	switch {
 	case cfg.InChangeRequestContext:
-		diff, err := computeDiff(cfg)
+		diff, err := computeDiff(cfg, out)
 		if err != nil {
 			return err
 		}
 		return publishReport(context.Background(), cfg, diff, out)
 
 	case cfg.TargetBranch != "":
-		diff, err := computeDiff(cfg)
+		diff, err := computeDiff(cfg, out)
 		if err != nil {
 			return err
 		}
@@ -92,7 +94,7 @@ func run(args []string, out io.Writer) error {
 }
 
 // ecosystemSpec pairs one Ecosystem with how to locate and parse its
-// Lockfile for this run.
+// Dependency File for this run.
 type ecosystemSpec struct {
 	ecosystem lockfile.Ecosystem
 	lockPath  string
@@ -103,6 +105,19 @@ type ecosystemSpec struct {
 	// present at the same ref is a conflict, not a legitimate
 	// multi-Ecosystem Change Request the way Composer + npm is.
 	jsFamily bool
+	// devPath is a second Dependency File holding this Ecosystem's
+	// development dependencies, for the one Ecosystem whose file records no
+	// production/development distinction of its own: pip splits the two
+	// across two requirements files or not at all (see CONTEXT.md:
+	// Requirements File). Empty everywhere else, and empty for pip too
+	// unless the operator names the file.
+	devPath string
+	// lockAt overrides lockPath/parse/devPath when set, for pip: its
+	// Dependency File can be either of two Requirements Formats
+	// (requirements.txt or pyproject.toml, see CONTEXT.md), which lockPath
+	// alone cannot name and whose resolution can differ per endpoint under
+	// auto-detection (see pipLockAt). nil for every other Ecosystem.
+	lockAt func(fileReader) (lockfile.Lock, error)
 }
 
 // ecosystemSpecs returns the spec for every Ecosystem the bot knows how to
@@ -113,10 +128,12 @@ type ecosystemSpec struct {
 // the allowlist keeps at most one JavaScript Ecosystem.
 func ecosystemSpecs(cfg config.Config) []ecosystemSpec {
 	all := []ecosystemSpec{
-		{lockfile.Composer, cfg.ComposerLockPath, composerlock.Parse, false},
-		{lockfile.NPM, cfg.NPMLockPath, npmlock.Parse, true},
-		{lockfile.Pnpm, cfg.PnpmLockPath, pnpmlock.Parse, true},
-		{lockfile.Yarn, cfg.YarnLockPath, yarnlock.Parse, true},
+		{ecosystem: lockfile.Composer, lockPath: cfg.ComposerLockPath, parse: composerlock.Parse},
+		{ecosystem: lockfile.NPM, lockPath: cfg.NPMLockPath, parse: npmlock.Parse, jsFamily: true},
+		{ecosystem: lockfile.Pip, lockAt: pipLockAt(cfg)},
+		{ecosystem: lockfile.Pnpm, lockPath: cfg.PnpmLockPath, parse: pnpmlock.Parse, jsFamily: true},
+		{ecosystem: lockfile.Uv, lockPath: cfg.UvLockPath, parse: uvlock.Parse},
+		{ecosystem: lockfile.Yarn, lockPath: cfg.YarnLockPath, parse: yarnlock.Parse, jsFamily: true},
 	}
 
 	var specs []ecosystemSpec
@@ -213,8 +230,9 @@ func resolveEndpoints(cfg config.Config) (base, head endpoint, err error) {
 
 // computeDiff returns the Dependency Report: the Dependency Changes for every
 // Ecosystem the bot knows how to read (see ecosystemSpecs), computed between
-// the base and head endpoints resolved from cfg.
-func computeDiff(cfg config.Config) (dependencydiff.Report, error) {
+// the base and head endpoints resolved from cfg. Human-facing notes about how
+// the report was assembled (see lockForEndpoint) are written to out.
+func computeDiff(cfg config.Config, out io.Writer) (dependencydiff.Report, error) {
 	base, head, err := resolveEndpoints(cfg)
 	if err != nil {
 		return dependencydiff.Report{}, err
@@ -231,12 +249,12 @@ func computeDiff(cfg config.Config) (dependencydiff.Report, error) {
 	var report dependencydiff.Report
 
 	for _, spec := range specs {
-		baseLock, err := lockAt(base.read, spec.lockPath, spec.parse)
+		baseLock, err := lockForEndpoint(base, spec, cfg, out)
 		if err != nil {
 			return dependencydiff.Report{}, fmt.Errorf("%s: %w", base.label, err)
 		}
 
-		headLock, err := lockAt(head.read, spec.lockPath, spec.parse)
+		headLock, err := lockForEndpoint(head, spec, cfg, out)
 		if err != nil {
 			return dependencydiff.Report{}, fmt.Errorf("%s: %w", head.label, err)
 		}
@@ -245,6 +263,26 @@ func computeDiff(cfg config.Config) (dependencydiff.Report, error) {
 	}
 
 	return report, nil
+}
+
+// lockForEndpoint reads spec's Lock at ep, applying Ecosystem Precedence (see
+// CONTEXT.md) first: when spec is pip and uv.lock is present at ep, pip is
+// inactive there regardless of which Requirements Format it would otherwise
+// have read, and a note is written to out explaining why. Every other spec is
+// unaffected and falls straight through to lockFor.
+func lockForEndpoint(ep endpoint, spec ecosystemSpec, cfg config.Config, out io.Writer) (lockfile.Lock, error) {
+	if spec.ecosystem == lockfile.Pip && cfg.ConsidersEcosystem(lockfile.Uv) {
+		present, err := filePresent(ep.read, cfg.UvLockPath)
+		if err != nil {
+			return lockfile.Lock{}, err
+		}
+		if present {
+			fmt.Fprintf(out, "%s present at %s: the pip Ecosystem is inactive there (see CONTEXT.md: Ecosystem Precedence)\n", cfg.UvLockPath, ep.label)
+			return lockfile.Lock{}, nil
+		}
+	}
+
+	return lockFor(ep.read, spec)
 }
 
 // checkJSFamilyConflict returns an error if more than one jsFamily
@@ -282,7 +320,136 @@ func checkJSFamilyConflict(ep endpoint, specs []ecosystemSpec) error {
 	return nil
 }
 
-// lockAt reads and parses a Lockfile using read (one endpoint's fileReader)
+// lockFor reads spec's Ecosystem at one endpoint, reading the second
+// Dependency File as well when the spec has one.
+//
+// Composing the two files is done here rather than in the parser because a
+// requirements file cannot tell which of the two roles it is being read for -
+// the distinction is the operator's declaration, not something in the file. A
+// spec with no devPath yields the parser's own result unchanged, which for pip
+// reading requirements.txt is the single undifferentiated group.
+//
+// pip's spec carries lockAt instead of lockPath/parse/devPath, since which
+// Requirements Format applies can differ per endpoint (see pipLockAt).
+func lockFor(read fileReader, spec ecosystemSpec) (lockfile.Lock, error) {
+	if spec.lockAt != nil {
+		return spec.lockAt(read)
+	}
+
+	return composedLock(read, spec.lockPath, spec.devPath, spec.parse)
+}
+
+// composedLock reads and parses lockPath, composing devPath's parse as well
+// when devPath is set. Factored out of lockFor so pip's requirements.txt
+// branch (see pipLockAt) can reuse the same devPath composition the generic
+// path uses for every other Ecosystem.
+func composedLock(read fileReader, lockPath, devPath string, parse func([]byte) (lockfile.Lock, error)) (lockfile.Lock, error) {
+	production, err := lockAt(read, lockPath, parse)
+	if err != nil {
+		return lockfile.Lock{}, err
+	}
+
+	if devPath == "" {
+		return production, nil
+	}
+
+	development, err := lockAt(read, devPath, parse)
+	if err != nil {
+		return lockfile.Lock{}, err
+	}
+
+	return pipreq.Compose(production, development), nil
+}
+
+// pipLockAt returns the lockAt function for pip's ecosystemSpec: unlike every
+// other Ecosystem, pip's Dependency File can be either of two Requirements
+// Formats (see CONTEXT.md), so locating and parsing it needs cfg's
+// configuration rather than one fixed path and parser.
+func pipLockAt(cfg config.Config) func(fileReader) (lockfile.Lock, error) {
+	return func(read fileReader) (lockfile.Lock, error) {
+		switch cfg.PipRequirementsFormat {
+		case config.PipRequirementsFormatRequirements:
+			return pipRequirementsLockAt(read, cfg)
+		case config.PipRequirementsFormatPyproject:
+			return pipPyprojectLockAt(read, cfg)
+		default:
+			return pipAutoLockAt(read, cfg)
+		}
+	}
+}
+
+// pipRequirementsLockAt reads and parses requirements.txt, composing
+// --pip-dev-requirements-path when the operator named one — the one
+// Requirements Format that needs a second file to report the
+// Production/Development split at all (see CONTEXT.md: Requirements File).
+func pipRequirementsLockAt(read fileReader, cfg config.Config) (lockfile.Lock, error) {
+	return composedLock(read, cfg.PipRequirementsPath, cfg.PipDevRequirementsPath, pipreq.Parse)
+}
+
+// pipAutoLockAt resolves pip's Requirements Format at one endpoint by
+// checking which of requirements.txt and pyproject.toml is actually present
+// there (see CONTEXT.md: Requirements Format). The two coexisting at the same
+// ref is a conflict the bot refuses to guess about, the same as two
+// JavaScript Lockfiles at the same ref (see checkJSFamilyConflict) — resolved
+// by --pip-requirements-format, which this function is not reached at all
+// when set (see pipLockAt).
+func pipAutoLockAt(read fileReader, cfg config.Config) (lockfile.Lock, error) {
+	requirementsPresent, err := filePresent(read, cfg.PipRequirementsPath)
+	if err != nil {
+		return lockfile.Lock{}, err
+	}
+
+	pyprojectPresent, err := filePresent(read, cfg.PipPyprojectPath)
+	if err != nil {
+		return lockfile.Lock{}, err
+	}
+
+	switch {
+	case requirementsPresent && pyprojectPresent:
+		return lockfile.Lock{}, fmt.Errorf(
+			"conflicting pip Requirements Formats: both %s and %s are present — set --pip-requirements-format to say which one is authoritative",
+			cfg.PipRequirementsPath, cfg.PipPyprojectPath)
+	case requirementsPresent:
+		return pipRequirementsLockAt(read, cfg)
+	case pyprojectPresent:
+		return pipPyprojectLockAt(read, cfg)
+	default:
+		return lockfile.Lock{}, nil
+	}
+}
+
+// pipPyprojectLockAt reads and parses pyproject.toml, rejecting
+// --pip-dev-requirements-path: pyproject.toml supplies its own
+// Production/Development split via [dependency-groups], so a second file
+// naming the split has no meaning once pyproject.toml is the Requirements
+// Format actually in effect — explicitly forced or arrived at here by
+// auto-detection, the error is the same either way (see CONTEXT.md:
+// Requirements Format, docs/adr/0011-pyproject-toml-requirements-format.md).
+func pipPyprojectLockAt(read fileReader, cfg config.Config) (lockfile.Lock, error) {
+	if cfg.PipDevRequirementsPath != "" {
+		return lockfile.Lock{}, fmt.Errorf(
+			"pip-dev-requirements-path is not valid when pip reads pyproject.toml (%s): pyproject.toml supplies its own Production/Development split via [dependency-groups]",
+			cfg.PipPyprojectPath)
+	}
+
+	return lockAt(read, cfg.PipPyprojectPath, pipreq.ParsePyproject)
+}
+
+// filePresent reports whether path exists at the endpoint read reads from,
+// treating gitref.ErrFileNotFound as absence and any other error as a hard
+// failure.
+func filePresent(read fileReader, path string) (bool, error) {
+	if _, err := read(path); err != nil {
+		if errors.Is(err, gitref.ErrFileNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	return true, nil
+}
+
+// lockAt reads and parses a Dependency File using read (one endpoint's fileReader)
 // and parse. A missing file is treated as an empty Lock rather than an error:
 // a Lockfile legitimately may not exist yet on one side (e.g. a project just
 // adopting an Ecosystem, or one dropping it entirely). Any other read error,

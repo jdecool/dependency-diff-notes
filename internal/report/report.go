@@ -369,11 +369,27 @@ func versionCell(c dependencydiff.Change) string {
 	}
 }
 
-// escapeCell escapes the pipes that would otherwise split a table cell in two.
-// Package names never contain one, but a version can: npm records git
-// dependencies as URLs, which may carry a query string.
+// escapeCell escapes the characters that would otherwise be read as something
+// other than cell text.
+//
+// A pipe would split the cell in two. Package names never contain one, but a
+// version can: npm records git dependencies as URLs, which may carry a query
+// string.
+//
+// Angle brackets would be read as an HTML tag, because the table is rendered
+// inside a <details> element where a Forge honours raw HTML. A pip requirement
+// puts them in both columns - a version specifier like "<2.0", an environment
+// marker like `python_version < "3.8"` carried in the package name (see
+// CONTEXT.md: Requirements File). Most are followed by a digit or a space,
+// which a parser already treats as text, but "<v2.0" is a legal PEP 440
+// specifier and would swallow the rest of the cell. No other Ecosystem's labels
+// contain an angle bracket at all, so escaping them changes nothing elsewhere.
 func escapeCell(s string) string {
-	return strings.ReplaceAll(s, "|", "\\|")
+	return strings.NewReplacer(
+		"|", "\\|",
+		"<", "&lt;",
+		">", "&gt;",
+	).Replace(s)
 }
 
 // RenderText renders r as a plain-text Dependency Report for a terminal (see
